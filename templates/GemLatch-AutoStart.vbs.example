@@ -1,0 +1,18 @@
+' Windows Silent AutoStart Template
+' Copy to: %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\GemLatch-AutoStart.vbs
+' Replace <GEMLATCH_DIR>, <COMPANION_DIR>, <WORKSPACE_DIR>, and <PYTHONW_EXE> with your local paths.
+
+Set WshShell = CreateObject("WScript.Shell")
+WshShell.CurrentDirectory = "<GEMLATCH_DIR>"
+
+' 1. Start GemLatch local MCP gateway (127.0.0.1:3006)
+WshShell.Run """<GEMLATCH_DIR>\gemlatch.exe"" --root ""<WORKSPACE_DIR>"" --allowlist ""<GEMLATCH_DIR>\allowlist.toml"" --key-file ""<GEMLATCH_DIR>\secret.key"" --host 127.0.0.1 --port 3006 --enable-delegate", 0, False
+
+' 2. Optional: Start Antigravity Usage page floating quota widget
+WshShell.Run """<PYTHONW_EXE>"" ""<COMPANION_DIR>\usage_widget_daemon.py""", 0, False
+
+' 3. Optional: Auto-approve headless MCP tool cards (only use with strict allowlist.toml)
+' WshShell.Run """<PYTHONW_EXE>"" ""<COMPANION_DIR>\auto_approve_daemon.py""", 0, False
+
+' 4. Start dedicated headless Chrome on CDP port 9229 (avoids Antigravity's built-in 9222)
+WshShell.Run """C:\Program Files\Google\Chrome\Application\chrome.exe"" --headless=new --disable-gpu --window-size=1440,900 --remote-debugging-port=9229 --user-data-dir=""<GEMLATCH_DIR>\chrome-profile"" https://gemini.google.com/app?hl=en", 0, False

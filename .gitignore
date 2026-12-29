@@ -1,0 +1,21 @@
+# Runtime & secrets (never commit)
+secret.key
+lead.key
+current-mcp-url.txt
+current-lead-mcp-url.txt
+frpc.toml
+.env
+*.log
+*.pid
+
+# Browser profile & temporary outputs
+chrome-profile/
+.runtime/
+.mcp-trash/
+__pycache__/
+*.pyc
+*.png
+*.jpg
+*.mp3
+*.wav
+*.tmp
