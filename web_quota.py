@@ -58,6 +58,7 @@ class SimpleCDP:
         self._rx_buf = bytearray(rest)
         self._default_timeout = timeout
         self._id = 0
+        self.events: list[dict] = []
 
     def _send_raw_frame(self, opcode: int, data: bytes):
         mask = os.urandom(4)
@@ -139,6 +140,26 @@ class SimpleCDP:
                 if "error" in msg:
                     raise RuntimeError(f"CDP error in {method}: {msg['error']}")
                 return msg
+            if "method" in msg:
+                self.events.append(msg)
+
+    def drain_events(self, timeout: float = 0.25) -> list[dict]:
+        """Collect any queued and newly arriving CDP events up to timeout seconds."""
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self.sock.settimeout(remaining)
+            try:
+                msg = json.loads(self._recv_frame())
+                if "method" in msg:
+                    self.events.append(msg)
+            except (TimeoutError, socket.timeout):
+                break
+        out = self.events
+        self.events = []
+        return out
 
     def close(self):
         try:

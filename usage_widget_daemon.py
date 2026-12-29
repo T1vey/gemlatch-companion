@@ -44,8 +44,8 @@ DETECT_JS = r"""
       if (el.id === 'gemlatch-web-quota-widget') continue;
       if (el.tagName === 'MAIN' && !/\/settings/i.test(href)) continue;
       const t = (el.innerText || '').slice(0, 2500);
-      const hasSettingsHeader = /(Models\s*&\s*Usage|模型与用量|Models\s+and\s+Usage|Usage\s*&?\s*Quota|AI\s+credit\s+overages|Enable\s+AI\s+credit|View\s+Usage|用量限制|配额)/i.test(t);
-      const hasQuotaCue = /(5-hour|Weekly|Quota|AI\s+Credits|Models\s*&\s*Usage|重置|额度|用量)/i.test(t);
+      const hasSettingsHeader = /(Models\s*&\s*Usage|妯″瀷涓庣敤閲弢Models\s+and\s+Usage|Usage\s*&?\s*Quota|AI\s+credit\s+overages|Enable\s+AI\s+credit|View\s+Usage|鐢ㄩ噺闄愬埗|閰嶉)/i.test(t);
+      const hasQuotaCue = /(5-hour|Weekly|Quota|AI\s+Credits|Models\s*&\s*Usage|閲嶇疆|棰濆害|鐢ㄩ噺)/i.test(t);
       if (hasSettingsHeader && hasQuotaCue) {
         onUsage = true;
         break;
@@ -104,19 +104,19 @@ def build_render_js(state: str, data: dict | None = None, cdp_port: int = DEFAUL
   const header = `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
       <div style="font-weight:600;font-size:13px;letter-spacing:0.2px;color:#fff;">
-        Gemini Web Quota · GemLatch
+        Gemini Web Quota 路 GemLatch
       </div>
       <div style="display:flex;gap:6px;">
-        <button id="gl-w-refresh" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);color:#e5e7eb;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;">刷新</button>
-        <button id="gl-w-close" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);color:#e5e7eb;border-radius:6px;padding:2px 7px;font-size:11px;cursor:pointer;">×</button>
+        <button id="gl-w-refresh" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);color:#e5e7eb;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;">鍒锋柊</button>
+        <button id="gl-w-close" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.14);color:#e5e7eb;border-radius:6px;padding:2px 7px;font-size:11px;cursor:pointer;">脳</button>
       </div>
     </div>
   `;
 
   if (payload.state === 'loading') {{
-    el.innerHTML = header + `<div style="color:#9ca3af;padding:10px 0;">正在从 Chrome CDP (${{esc(payload.cdp_port)}}) 按需抓取网页端额度...</div>`;
+    el.innerHTML = header + `<div style="color:#9ca3af;padding:10px 0;">姝ｅ湪浠?Chrome CDP (${{esc(payload.cdp_port)}}) 鎸夐渶鎶撳彇缃戦〉绔搴?..</div>`;
   }} else if (payload.state === 'error') {{
-    el.innerHTML = header + `<div style="color:#f87171;padding:6px 0;">抓取失败: ${{esc(payload.data.error)}}</div>`;
+    el.innerHTML = header + `<div style="color:#f87171;padding:6px 0;">鎶撳彇澶辫触: ${{esc(payload.data.error)}}</div>`;
   }} else {{
     const d = payload.data;
     const w = d.web || {{}};
@@ -133,7 +133,7 @@ def build_render_js(state: str, data: dict | None = None, cdp_port: int = DEFAUL
 
       <div style="margin-bottom:10px;">
         <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-          <span style="color:#d1d5db;">5 小时额度</span>
+          <span style="color:#d1d5db;">5 灏忔椂棰濆害</span>
           <span style="font-weight:600;color:#60a5fa;">${{esc(s.five_hour_used || 'N/A')}}</span>
         </div>
         <div style="height:6px;background:rgba(255,255,255,0.1);border-radius:999px;overflow:hidden;">
@@ -144,7 +144,7 @@ def build_render_js(state: str, data: dict | None = None, cdp_port: int = DEFAUL
 
       <div style="margin-bottom:11px;">
         <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-          <span style="color:#d1d5db;">周额度</span>
+          <span style="color:#d1d5db;">鍛ㄩ搴?/span>
           <span style="font-weight:600;color:#34d399;">${{esc(s.weekly_used || 'N/A')}}</span>
         </div>
         <div style="height:6px;background:rgba(255,255,255,0.1);border-radius:999px;overflow:hidden;">
@@ -154,9 +154,9 @@ def build_render_js(state: str, data: dict | None = None, cdp_port: int = DEFAUL
       </div>
 
       <div style="border-top:1px solid rgba(255,255,255,0.1);padding-top:8px;display:flex;justify-content:space-between;font-size:11px;color:#9ca3af;">
-        <span>活跃委派: <b style="color:#f3f4f6;">${{esc(l.active_tasks)}}</b></span>
-        <span>批次数: <b style="color:#f3f4f6;">${{esc(l.batch_count)}}</b></span>
-        <span>更新: ${{esc(d.updated_at)}}</span>
+        <span>娲昏穬濮旀淳: <b style="color:#f3f4f6;">${{esc(l.active_tasks)}}</b></span>
+        <span>鎵规鏁? <b style="color:#f3f4f6;">${{esc(l.batch_count)}}</b></span>
+        <span>鏇存柊: ${{esc(d.updated_at)}}</span>
       </div>
     `;
   }}
@@ -170,13 +170,18 @@ def build_render_js(state: str, data: dict | None = None, cdp_port: int = DEFAUL
 """
 
 
-def find_antigravity_ws(agy_cdp_port: int) -> str | None:
+def find_antigravity_ws(agy_cdp_port: int, gem_cdp_port: int = DEFAULT_CDP_PORT) -> str | None:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(f"http://127.0.0.1:{agy_cdp_port}/json/list", timeout=2) as r:
-        tabs = json.loads(r.read().decode("utf-8"))
-    for t in tabs:
-        if t.get("type") == "page" and "Antigravity" in (t.get("title") or "") and str(t.get("url") or "").startswith("http://127.0.0.1:"):
-            return t.get("webSocketDebuggerUrl")
+    candidates = [agy_cdp_port] + [p for p in range(9210, 9236) if p not in (agy_cdp_port, gem_cdp_port)]
+    for port in candidates:
+        try:
+            with opener.open(f"http://127.0.0.1:{port}/json/list", timeout=0.35) as r:
+                tabs = json.loads(r.read().decode("utf-8"))
+            for t in tabs:
+                if t.get("type") == "page" and "Antigravity" in (t.get("title") or "") and str(t.get("url") or "").startswith("http://127.0.0.1:"):
+                    return t.get("webSocketDebuggerUrl")
+        except Exception:
+            continue
     return None
 
 
@@ -220,7 +225,7 @@ def main():
 
     while True:
         try:
-            ws = find_antigravity_ws(args.agy_cdp_port)
+            ws = find_antigravity_ws(args.agy_cdp_port, args.cdp_port)
             if not ws:
                 if cdp:
                     cdp.close()
