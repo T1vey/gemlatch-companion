@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
 Gemini Web headless media generator (Image & Music) via local Chrome CDP.
 - Primary capture: Network.enable intercepts lh3.google.com/gg(-dl)/ and media responses
@@ -218,9 +218,9 @@ def main():
     args = parser.parse_args()
 
     full_prompt = args.prompt
-    if args.kind == "image" and not any(k in full_prompt.lower() for k in ("generate an image", "draw", "create an image", "鐢?, "鐢熷浘", "鐢熸垚鍥剧墖")):
+    if args.kind == "image" and not any(k in full_prompt.lower() for k in ("generate an image", "draw", "create an image", "画", "生图", "生成图片")):
         full_prompt = f"Generate an image: {full_prompt}"
-    elif args.kind == "music" and not any(k in full_prompt.lower() for k in ("generate music", "create a song", "create music", "鐢熸垚闊充箰", "浣滄洸", "閰嶄箰")):
+    elif args.kind == "music" and not any(k in full_prompt.lower() for k in ("generate music", "create a song", "create music", "生成音乐", "作曲", "配乐")):
         full_prompt = f"Generate music: {full_prompt}"
 
     target_url = "https://gemini.google.com/app?hl=en"
