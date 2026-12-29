@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
 Gemini Web headless media generator (Image & Music) via local Chrome CDP.
-- Primary capture: Network.enable intercepts lh3.google.com/gg(-dl)/ and media responses
-  and reads exact original bytes via Network.getResponseBody (100% original resolution,
-  zero CORS, zero Referer/302 403, zero extra network requests).
-- Secondary fallback: Shadow DOM traversal + in-page fetch for blob:/data: URLs.
+- Image capture: Network.enable intercepts lh3.google.com/gg(-dl)/ and reads exact
+  original bytes via Network.getResponseBody (100% original resolution, zero CORS/403).
+- Music capture: Browser-level CDP Browser.setDownloadBehavior(allowAndName) +
+  real mouse click on Gemini's "Download music" -> "Audio only / MP3 track" (or Video
+  when --out ends with .mp4) to capture the native MP3/MP4 download cleanly.
+- Fallback: Shadow DOM traversal + in-page fetch for blob:/data: URLs.
 Zero external dependencies (Python 3.10+ stdlib only).
 
 Usage:
@@ -15,13 +17,22 @@ import argparse
 import base64
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from web_quota import DEFAULT_CDP_PORT as CDP_PORT, SimpleCDP, cdp_get_json
+from web_quota import DEFAULT_CDP_PORT as CDP_PORT, SimpleCDP
+
+
+def _cdp_get_json(path: str, cdp_port: int = CDP_PORT, method: str = "GET"):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(f"http://127.0.0.1:{cdp_port}{path}", method=method)
+    with opener.open(req, timeout=5) as r:
+        return json.loads(r.read().decode("utf-8"))
 
 
 def close_tab(tab_id: str, cdp_port: int = CDP_PORT):
@@ -72,27 +83,20 @@ def send_prompt(cdp: SimpleCDP, prompt: str):
         cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13})
 
 
-def _is_target_media_response(kind: str, url: str, mime: str, status: int) -> bool:
+def _is_target_image_response(url: str, mime: str, status: int) -> bool:
     if status != 200 or not url:
         return False
     low_url = url.lower()
     low_mime = (mime or "").lower()
     if any(skip in low_url for skip in ("=s32", "=s64", "=w64", "photo.jpg", ".svg", "gstatic.com/lamda/images", "/ogw/", "/a/acg8")):
         return False
-    if kind == "image":
-        if "svg" in low_mime:
-            return False
-        if ("lh3.google.com/gg" in low_url or "googleusercontent.com/gg" in low_url or "/gg-dl/" in low_url) and low_mime.startswith("image/"):
-            return True
-        if low_mime in ("image/png", "image/jpeg", "image/webp") and any(h in low_url for h in ("lh3.google.com", "googleusercontent.com", "ggpht.com", "googleapis.com")):
-            return True
+    if "svg" in low_mime:
         return False
-    else:
-        if low_mime.startswith("audio/") or "audio" in low_mime:
-            return True
-        if ("/gg-dl/" in low_url or "googleapis.com" in low_url or "googleusercontent.com" in low_url) and low_mime in ("application/octet-stream", "video/mp4", "audio/mpeg", "audio/wav", "audio/mp4"):
-            return True
-        return False
+    if ("lh3.google.com/gg" in low_url or "googleusercontent.com/gg" in low_url or "/gg-dl/" in low_url) and low_mime.startswith("image/"):
+        return True
+    if low_mime in ("image/png", "image/jpeg", "image/webp") and any(h in low_url for h in ("lh3.google.com", "googleusercontent.com", "ggpht.com", "googleapis.com")):
+        return True
+    return False
 
 
 def _try_blob_fallback(cdp: SimpleCDP, kind: str) -> tuple[bytes, str] | None:
@@ -157,11 +161,11 @@ def _try_blob_fallback(cdp: SimpleCDP, kind: str) -> tuple[bytes, str] | None:
     return None
 
 
-def wait_and_capture_network(cdp: SimpleCDP, kind: str, timeout_sec: int = 180) -> tuple[bytes, str, str]:
-    """Capture original media bytes directly from Chrome's network buffer via Network.getResponseBody."""
+def wait_and_capture_image(cdp: SimpleCDP, timeout_sec: int = 180) -> tuple[bytes, str, str, str]:
+    """Capture original image bytes directly from Chrome's network buffer via Network.getResponseBody."""
     deadline = time.time() + timeout_sec
     tracked: dict[str, tuple[str, str]] = {}
-    min_bytes = 12000 if kind == "image" else 8192
+    min_bytes = 12000
     last_blob_check = 0.0
 
     while time.time() < deadline:
@@ -175,7 +179,7 @@ def wait_and_capture_network(cdp: SimpleCDP, kind: str, timeout_sec: int = 180) 
                 url = resp.get("url", "")
                 mime = resp.get("mimeType", "")
                 status = int(resp.get("status", 0))
-                if rid and _is_target_media_response(kind, url, mime, status):
+                if rid and _is_target_image_response(url, mime, status):
                     tracked[rid] = (url, mime)
             elif method == "Network.loadingFinished":
                 rid = params.get("requestId")
@@ -190,22 +194,150 @@ def wait_and_capture_network(cdp: SimpleCDP, kind: str, timeout_sec: int = 180) 
                         raw_body = res_obj.get("body", "")
                         data = base64.b64decode(raw_body) if res_obj.get("base64Encoded") else raw_body.encode("latin-1")
                         if len(data) >= min_bytes:
-                            return data, mime, "network_getResponseBody"
+                            return data, mime, "network_getResponseBody", ""
                     except Exception:
                         pass
 
-        # Periodically check blob:/data: fallback (e.g., if audio/image is synthesized as a blob URL)
         now = time.time()
         if now - last_blob_check >= 5.0:
             last_blob_check = now
             try:
-                fb = _try_blob_fallback(cdp, kind)
+                fb = _try_blob_fallback(cdp, "image")
                 if fb and len(fb[0]) >= min_bytes:
-                    return fb[0], fb[1], "blob_fallback"
+                    return fb[0], fb[1], "blob_fallback", ""
             except Exception:
                 pass
 
-    raise TimeoutError(f"Timed out after {timeout_sec}s waiting for Gemini Web {kind} output")
+    raise TimeoutError(f"Timed out after {timeout_sec}s waiting for Gemini Web image output")
+
+
+def wait_and_capture_music(cdp: SimpleCDP, cdp_port: int, want_video: bool = False, timeout_sec: int = 180) -> tuple[bytes, str, str, str]:
+    """Capture generated music via Browser-level CDP download interception (native MP3 or MP4)."""
+    ver = _cdp_get_json("/json/version", cdp_port=cdp_port)
+    bcdp = SimpleCDP(ver["webSocketDebuggerUrl"], timeout=20.0)
+    tmp_dir = tempfile.mkdtemp(prefix="gemlatch_music_")
+    deadline = time.time() + timeout_sec
+    last_blob_check = 0.0
+
+    find_btn_js = r"""
+    (() => {
+      const btns = [];
+      function walk(root) {
+        for (const b of root.querySelectorAll('button')) {
+          const aria = b.getAttribute('aria-label') || '';
+          const tid = b.getAttribute('data-test-id') || '';
+          if (/download\s*music/i.test(aria) || tid === 'download-button') {
+            const r = b.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) btns.push(b);
+          }
+        }
+        for (const el of root.querySelectorAll('*')) { if (el.shadowRoot) walk(el.shadowRoot); }
+      }
+      walk(document);
+      if (!btns.length) return '';
+      const b = btns[btns.length - 1];
+      b.scrollIntoView({ block: 'center' });
+      const r = b.getBoundingClientRect();
+      return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+    })()
+    """
+
+    find_menu_js = r"""
+    (() => {
+      const hits = [];
+      function walk(root) {
+        for (const el of root.querySelectorAll('a[role="menuitem"], button[role="menuitem"], [role="menuitem"], .cdk-overlay-pane button')) {
+          const t = (el.innerText || '').trim();
+          const r = el.getBoundingClientRect();
+          if (t && r.width > 10 && r.height > 10) {
+            hits.push({ text: t, x: r.left + r.width / 2, y: r.top + r.height / 2 });
+          }
+        }
+        for (const el of root.querySelectorAll('*')) { if (el.shadowRoot) walk(el.shadowRoot); }
+      }
+      walk(document);
+      return JSON.stringify(hits);
+    })()
+    """
+
+    try:
+        bcdp.call("Browser.setDownloadBehavior", {"behavior": "allowAndName", "downloadPath": tmp_dir, "eventsEnabled": True})
+        bcdp.drain_events(timeout=0.1)
+
+        while time.time() < deadline:
+            raw_btn = cdp.call("Runtime.evaluate", {"expression": find_btn_js, "returnByValue": True}).get("result", {}).get("result", {}).get("value")
+            if raw_btn:
+                btn_pos = json.loads(raw_btn)
+                time.sleep(0.5)
+                click_xy(cdp, btn_pos["x"], btn_pos["y"])
+                time.sleep(1.2)
+
+                raw_menu = cdp.call("Runtime.evaluate", {"expression": find_menu_js, "returnByValue": True}).get("result", {}).get("result", {}).get("value")
+                items = json.loads(raw_menu) if raw_menu else []
+                target = None
+                for it in items:
+                    low = it["text"].lower()
+                    if want_video and ("video" in low or "cover art" in low or "mp4" in low):
+                        target = it
+                        break
+                    if not want_video and ("mp3" in low or "audio only" in low):
+                        target = it
+                        break
+                if not target and items:
+                    target = items[-1]
+
+                if target:
+                    click_xy(cdp, target["x"], target["y"])
+                    dl_deadline = min(deadline, time.time() + 60.0)
+                    guid = None
+                    suggested = ""
+                    while time.time() < dl_deadline:
+                        for ev in bcdp.drain_events(timeout=0.5):
+                            m = ev.get("method", "")
+                            p = ev.get("params") or {}
+                            if m == "Browser.downloadWillBegin":
+                                guid = p.get("guid")
+                                suggested = p.get("suggestedFilename", "")
+                            elif m == "Browser.downloadProgress":
+                                state = p.get("state")
+                                if state == "completed":
+                                    fpath = p.get("filePath") or (os.path.join(tmp_dir, guid) if guid else "")
+                                    if fpath and os.path.isfile(fpath) and os.path.getsize(fpath) >= 8192:
+                                        with open(fpath, "rb") as fp:
+                                            data = fp.read()
+                                        mime = "video/mp4" if (want_video or suggested.lower().endswith(".mp4")) else "audio/mpeg"
+                                        return data, mime, "browser_download", suggested
+                                elif state == "canceled":
+                                    break
+                        files = [f for f in os.listdir(tmp_dir) if not f.endswith(".crdownload")]
+                        if files:
+                            fpath = os.path.join(tmp_dir, files[0])
+                            if os.path.getsize(fpath) >= 8192:
+                                time.sleep(0.3)
+                                with open(fpath, "rb") as fp:
+                                    data = fp.read()
+                                mime = "video/mp4" if (want_video or suggested.lower().endswith(".mp4")) else "audio/mpeg"
+                                return data, mime, "browser_download", suggested
+
+            now = time.time()
+            if now - last_blob_check >= 6.0:
+                last_blob_check = now
+                try:
+                    fb = _try_blob_fallback(cdp, "music")
+                    if fb and len(fb[0]) >= 8192:
+                        return fb[0], fb[1], "blob_fallback", ""
+                except Exception:
+                    pass
+            time.sleep(2.0)
+
+        raise TimeoutError(f"Timed out after {timeout_sec}s waiting for Gemini Web music output")
+    finally:
+        try:
+            bcdp.call("Browser.setDownloadBehavior", {"behavior": "default"})
+        except Exception:
+            pass
+        bcdp.close()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def main():
@@ -224,21 +356,28 @@ def main():
         full_prompt = f"Generate music: {full_prompt}"
 
     target_url = "https://gemini.google.com/app?hl=en"
-    tab = cdp_get_json("/json/new?" + urllib.parse.quote(target_url, safe=""), method="PUT")
+    tab = _cdp_get_json("/json/new?" + urllib.parse.quote(target_url, safe=""), cdp_port=args.cdp_port, method="PUT")
     tab_id = tab["id"]
     cdp = None
     try:
         cdp = SimpleCDP(tab["webSocketDebuggerUrl"], timeout=30.0)
         time.sleep(4.0)
-        # Enable Network interception right before sending prompt so we capture the exact response body
-        cdp.call("Network.enable", {"maxTotalBufferSize": 100_000_000, "maxResourceBufferSize": 50_000_000})
-        cdp.drain_events(timeout=0.2)
+        if args.kind == "image":
+            cdp.call("Network.enable", {"maxTotalBufferSize": 100_000_000, "maxResourceBufferSize": 50_000_000})
+            cdp.drain_events(timeout=0.2)
         send_prompt(cdp, full_prompt)
-        data, mime, via = wait_and_capture_network(cdp, args.kind, timeout_sec=args.timeout)
+        if args.kind == "image":
+            data, mime, via, suggested = wait_and_capture_image(cdp, timeout_sec=args.timeout)
+        else:
+            want_video = args.out.lower().endswith(".mp4")
+            data, mime, via, suggested = wait_and_capture_music(cdp, cdp_port=args.cdp_port, want_video=want_video, timeout_sec=args.timeout)
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
         with open(args.out, "wb") as f:
             f.write(data)
-        print(json.dumps({"ok": True, "kind": args.kind, "out": os.path.abspath(args.out), "bytes": len(data), "mime": mime, "via": via}, ensure_ascii=False))
+        res = {"ok": True, "kind": args.kind, "out": os.path.abspath(args.out), "bytes": len(data), "mime": mime, "via": via}
+        if suggested:
+            res["suggestedFilename"] = suggested
+        print(json.dumps(res, ensure_ascii=False))
     finally:
         if cdp:
             cdp.close()
