@@ -14,11 +14,18 @@ from web_quota import DEFAULT_CDP_PORT, SimpleCDP, cdp_get_json
 
 APPROVE_JS = r"""
 (() => {
-  const btns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(b => {
-    if (b.disabled) return false;
-    const r = b.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  });
+  const btns = [];
+  function walk(root) {
+    for (const b of root.querySelectorAll('button, [role="button"]')) {
+      if (b.disabled) continue;
+      const r = b.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) btns.push(b);
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  }
+  walk(document);
   const hasDeny = btns.some(b => /^(Deny|Don't allow|Decline)$/i.test((b.innerText || '').trim()));
   if (!hasDeny) return 'IDLE';
 

@@ -27,11 +27,13 @@ def wait_for_response(cdp: SimpleCDP, timeout_sec: int = 180) -> dict:
     while time.time() < deadline:
         js = r"""
         (() => {
-          const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[mattooltip*="Stop" i]');
-          const generating = !!(stopBtn && stopBtn.offsetParent !== null);
+          const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[mattooltip*="Stop" i], button.stop-button');
+          const spinner = document.querySelector('mat-progress-spinner, .thinking-indicator');
           const responses = Array.from(document.querySelectorAll('model-response, message-content, .model-response-text, .response-content'));
           const last = responses.length ? responses[responses.length - 1] : null;
           let text = last ? (last.innerText || '').trim() : '';
+          const stillThinking = /(^|\n)Thinking[…\.]{1,3}\s*$/i.test(text);
+          const generating = !!(stopBtn && stopBtn.offsetParent !== null) || !!(spinner && spinner.offsetParent !== null) || stillThinking;
           if (!text) {
             const m = document.querySelector('main');
             const mt = m ? (m.innerText || '').trim() : '';
