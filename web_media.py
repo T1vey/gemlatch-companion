@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """
 Gemini Web headless media generator (Image & Music) via local Chrome CDP.
+- Supports arbitrary local reference files via repeatable --attach <FILE>
+  (image-to-image, style transfer, reference image/audio/lyrics for music, etc.).
 - Image capture: Network.enable intercepts lh3.google.com/gg(-dl)/ and reads exact
   original bytes via Network.getResponseBody (100% original resolution, zero CORS/403).
 - Music capture: Browser-level CDP Browser.setDownloadBehavior(allowAndName) +
   real mouse click on Gemini's "Download music" -> "Audio only / MP3 track" (or Video
   when --out ends with .mp4) to capture the native MP3/MP4 download cleanly.
+  Plain-text/lyrics files (.txt/.md/.lrc) are automatically inlined for Music mode
+  to avoid Gemini Music tool's document-upload error, while images/audio are uploaded natively.
 - Fallback: Shadow DOM traversal + in-page fetch for blob:/data: URLs.
 Zero external dependencies (Python 3.10+ stdlib only).
 
 Usage:
   python web_media.py image --prompt "a minimalist cyberpunk desk" --out "./out.png"
+  python web_media.py image --attach "./ref.png" --prompt "turn this into watercolor style" --out "./out.png"
   python web_media.py music --prompt "ambient synthwave loop, 110bpm" --out "./out.mp3"
+  python web_media.py music --attach "./lyrics.txt" --prompt "indie acoustic ballad, 90bpm" --out "./out.mp3"
 """
 import argparse
 import base64
@@ -26,6 +32,8 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from web_quota import DEFAULT_CDP_PORT as CDP_PORT, SimpleCDP
+
+TEXT_REF_EXTS = {".txt", ".md", ".lrc", ".srt", ".vtt", ".json", ".yaml", ".yml", ".csv"}
 
 
 def _cdp_get_json(path: str, cdp_port: int = CDP_PORT, method: str = "GET"):
@@ -46,6 +54,143 @@ def close_tab(tab_id: str, cdp_port: int = CDP_PORT):
 def click_xy(cdp: SimpleCDP, x: float, y: float):
     cdp.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
     cdp.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+
+
+def switch_ui_mode(cdp: SimpleCDP, mode: str) -> bool:
+    """Switch Gemini Web composer tab between 'Chat' and 'Task' when present."""
+    target = mode.strip().lower()
+    js = f"""
+    (() => {{
+      for (const el of document.querySelectorAll('button, [role="tab"]')) {{
+        const t = (el.innerText || '').trim().toLowerCase();
+        if (t === {json.dumps(target)}) {{
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {{
+            return JSON.stringify({{ x: r.left + r.width / 2, y: r.top + r.height / 2 }});
+          }}
+        }}
+      }}
+      return '';
+    }})()
+    """
+    raw = cdp.call("Runtime.evaluate", {"expression": js, "returnByValue": True}).get("result", {}).get("result", {}).get("value")
+    if not raw:
+        return False
+    pos = json.loads(raw)
+    click_xy(cdp, pos["x"], pos["y"])
+    time.sleep(0.8)
+    return True
+
+
+def attach_files(cdp: SimpleCDP, files: list[str], timeout_sec: float = 45.0) -> list[str]:
+    """Attach one or more local files natively to Gemini Web via CDP file chooser interception."""
+    if not files:
+        return []
+    abs_paths = []
+    for p in files:
+        ap = os.path.abspath(p)
+        if not os.path.isfile(ap):
+            raise FileNotFoundError(f"Attachment not found: {ap}")
+        abs_paths.append(ap)
+
+    cdp.call("Page.enable")
+    cdp.call("DOM.enable")
+    cdp.call("Page.setInterceptFileChooserDialog", {"enabled": True})
+    cdp.drain_events(timeout=0.1)
+
+    find_plus_js = r"""
+    (() => {
+      const btns = [];
+      function walk(root) {
+        for (const b of root.querySelectorAll('button')) {
+          const aria = b.getAttribute('aria-label') || '';
+          const tip = b.getAttribute('mattooltip') || '';
+          if (/open input menu|upload|add file|attach/i.test(aria + ' ' + tip)) {
+            const r = b.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) btns.push({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+          }
+        }
+        for (const el of root.querySelectorAll('*')) { if (el.shadowRoot) walk(el.shadowRoot); }
+      }
+      walk(document);
+      return btns.length ? JSON.stringify(btns[0]) : '';
+    })()
+    """
+
+    find_upload_item_js = r"""
+    (() => {
+      const items = [];
+      function walk(root) {
+        for (const el of root.querySelectorAll('div, button, [role="menuitem"], li, label')) {
+          const t = (el.innerText || '').trim();
+          if (/upload file|upload from|add file|from computer/i.test(t) && t.length < 60) {
+            const r = el.getBoundingClientRect();
+            if (r.width > 10 && r.height > 10) {
+              items.push({ len: t.length, x: r.left + r.width / 2, y: r.top + r.height / 2 });
+            }
+          }
+        }
+        for (const el of root.querySelectorAll('*')) { if (el.shadowRoot) walk(el.shadowRoot); }
+      }
+      walk(document);
+      items.sort((a, b) => a.len - b.len);
+      return items.length ? JSON.stringify(items[0]) : '';
+    })()
+    """
+
+    try:
+        raw_plus = cdp.call("Runtime.evaluate", {"expression": find_plus_js, "returnByValue": True}).get("result", {}).get("result", {}).get("value")
+        if not raw_plus:
+            raise RuntimeError("Gemini upload (+) button not found")
+        plus_pos = json.loads(raw_plus)
+        click_xy(cdp, plus_pos["x"], plus_pos["y"])
+        time.sleep(1.0)
+
+        raw_item = cdp.call("Runtime.evaluate", {"expression": find_upload_item_js, "returnByValue": True}).get("result", {}).get("result", {}).get("value")
+        if not raw_item:
+            raise RuntimeError("Gemini 'Upload files' menu item not found")
+        item_pos = json.loads(raw_item)
+        click_xy(cdp, item_pos["x"], item_pos["y"])
+
+        bnid = None
+        chooser_deadline = time.time() + 10.0
+        while time.time() < chooser_deadline and bnid is None:
+            for ev in cdp.drain_events(timeout=0.4):
+                if ev.get("method") == "Page.fileChooserOpened":
+                    bnid = (ev.get("params") or {}).get("backendNodeId")
+                    break
+        if bnid is None:
+            raise RuntimeError("File chooser dialog did not open on Gemini Web")
+
+        cdp.call("DOM.setFileInputFiles", {"files": abs_paths, "backendNodeId": bnid})
+
+        # Wait for upload + ProcessFile to settle
+        time.sleep(2.5)
+        wait_deadline = time.time() + timeout_sec
+        check_js = r"""
+        (() => {
+          const busy = !!document.querySelector('input-area-v2 mat-progress-spinner, input-area-v2 mat-progress-bar, [aria-label*="Uploading" i], .upload-spinner, .file-upload-spinner');
+          return JSON.stringify({ busy });
+        })()
+        """
+        stable = 0
+        while time.time() < wait_deadline:
+            raw_chk = cdp.call("Runtime.evaluate", {"expression": check_js, "returnByValue": True}).get("result", {}).get("result", {}).get("value")
+            if raw_chk:
+                st = json.loads(raw_chk)
+                if not st.get("busy"):
+                    stable += 1
+                    if stable >= 2:
+                        break
+                else:
+                    stable = 0
+            time.sleep(0.8)
+        return abs_paths
+    finally:
+        try:
+            cdp.call("Page.setInterceptFileChooserDialog", {"enabled": False})
+        except Exception:
+            pass
 
 
 def send_prompt(cdp: SimpleCDP, prompt: str):
@@ -105,7 +250,7 @@ def _try_blob_fallback(cdp: SimpleCDP, kind: str) -> tuple[bytes, str] | None:
         (async () => {
           const found = [];
           function walk(root) {
-            for (const img of root.querySelectorAll('img')) {
+            for (const img of root.querySelectorAll('model-response img, response-container img')) {
               const s = img.currentSrc || img.src || '';
               if (img.complete && img.naturalWidth >= 256 && (s.startsWith('blob:') || s.startsWith('data:image/'))) found.push(s);
             }
@@ -345,6 +490,7 @@ def main():
     parser.add_argument("kind", choices=["image", "music"])
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--attach", action="append", default=[], help="Local reference file to upload (repeatable)")
     parser.add_argument("--cdp-port", type=int, default=CDP_PORT)
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
@@ -355,6 +501,26 @@ def main():
     elif args.kind == "music" and not any(k in full_prompt.lower() for k in ("generate music", "create a song", "create music", "生成音乐", "作曲", "配乐")):
         full_prompt = f"Generate music: {full_prompt}"
 
+    # For music mode, inline small plain-text/lyrics files into the prompt because Gemini's Music tool
+    # only accepts image/audio binary attachments cleanly and errors on raw .txt document uploads.
+    native_attach = []
+    inlined_refs = []
+    for p in args.attach:
+        ap = os.path.abspath(p)
+        if not os.path.isfile(ap):
+            raise FileNotFoundError(f"Attachment not found: {ap}")
+        ext = os.path.splitext(ap)[1].lower()
+        if args.kind == "music" and ext in TEXT_REF_EXTS and os.path.getsize(ap) <= 16384:
+            with open(ap, "r", encoding="utf-8", errors="replace") as fp:
+                txt = fp.read().strip()
+            inlined_refs.append((ap, txt))
+        else:
+            native_attach.append(ap)
+
+    if inlined_refs:
+        ref_blocks = "\n\n".join(f"[Reference {os.path.basename(ap)}]\n{txt}" for ap, txt in inlined_refs)
+        full_prompt = f"{full_prompt}\n\n{ref_blocks}"
+
     target_url = "https://gemini.google.com/app?hl=en"
     tab = _cdp_get_json("/json/new?" + urllib.parse.quote(target_url, safe=""), cdp_port=args.cdp_port, method="PUT")
     tab_id = tab["id"]
@@ -362,7 +528,9 @@ def main():
     try:
         cdp = SimpleCDP(tab["webSocketDebuggerUrl"], timeout=30.0)
         time.sleep(4.0)
+        attached = attach_files(cdp, native_attach) if native_attach else []
         if args.kind == "image":
+            # Enable Network interception AFTER attachments finish uploading so we only capture the generated output
             cdp.call("Network.enable", {"maxTotalBufferSize": 100_000_000, "maxResourceBufferSize": 50_000_000})
             cdp.drain_events(timeout=0.2)
         send_prompt(cdp, full_prompt)
@@ -375,6 +543,10 @@ def main():
         with open(args.out, "wb") as f:
             f.write(data)
         res = {"ok": True, "kind": args.kind, "out": os.path.abspath(args.out), "bytes": len(data), "mime": mime, "via": via}
+        if attached:
+            res["attached"] = attached
+        if inlined_refs:
+            res["inlined_refs"] = [ap for ap, _ in inlined_refs]
         if suggested:
             res["suggestedFilename"] = suggested
         print(json.dumps(res, ensure_ascii=False))
