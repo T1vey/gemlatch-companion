@@ -306,15 +306,47 @@ def _try_blob_fallback(cdp: SimpleCDP, kind: str) -> tuple[bytes, str] | None:
     return None
 
 
-def wait_and_capture_image(cdp: SimpleCDP, timeout_sec: int = 180) -> tuple[bytes, str, str, str]:
+def _check_generation_state(cdp: SimpleCDP) -> dict:
+    """Return whether Gemini Web is still generating and any visible assistant error/text."""
+    js = r"""
+    (() => {
+      const stopBtn = document.querySelector('button[aria-label*="Stop" i], button[mattooltip*="Stop" i], button.stop-button');
+      const spinner = document.querySelector('mat-progress-spinner, .thinking-indicator');
+      const mainEl = document.querySelector('main');
+      const mt = mainEl ? (mainEl.innerText || '') : '';
+      const activeText = /(Thinking[…\.]{1,3}|Creating your image|Generating|Making your track)/i.test(mt);
+      const hasStop = !!(stopBtn && stopBtn.offsetParent !== null);
+      const hasSpinner = !!(spinner && spinner.offsetParent !== null);
+      let reply = '';
+      const marker = '\ncontent_copy\nedit\n';
+      const idx = mt.lastIndexOf(marker);
+      if (idx >= 0) {
+        reply = mt.slice(idx + marker.length);
+        for (const s of ['\nthumb_up\n', '\nDescribe your image', '\nDescribe your track', '\nplus\n', '\nGemini is AI']) {
+          const si = reply.indexOf(s);
+          if (si >= 0) reply = reply.slice(0, si);
+        }
+        reply = reply.trim();
+      }
+      return JSON.stringify({ busy: hasStop || hasSpinner || activeText, reply: reply.slice(0, 300) });
+    })()
+    """
+    raw = cdp.call("Runtime.evaluate", {"expression": js, "returnByValue": True}).get("result", {}).get("result", {}).get("value")
+    return json.loads(raw) if raw else {"busy": True, "reply": ""}
+
+
+def wait_and_capture_image(cdp: SimpleCDP, timeout_sec: int = 180, has_attach: bool = False) -> tuple[bytes, str, str, str]:
     """Capture original image bytes directly from Chrome's network buffer via Network.getResponseBody."""
-    deadline = time.time() + timeout_sec
+    t_start = time.time()
+    deadline = t_start + timeout_sec
     tracked: dict[str, tuple[str, str]] = {}
     min_bytes = 12000
-    last_blob_check = 0.0
+    last_check = 0.0
+    idle_ticks = 0
 
     while time.time() < deadline:
         events = cdp.drain_events(timeout=1.5)
+        elapsed = time.time() - t_start
         for ev in events:
             method = ev.get("method")
             params = ev.get("params") or {}
@@ -325,6 +357,9 @@ def wait_and_capture_image(cdp: SimpleCDP, timeout_sec: int = 180) -> tuple[byte
                 mime = resp.get("mimeType", "")
                 status = int(resp.get("status", 0))
                 if rid and _is_target_image_response(url, mime, status):
+                    # When --attach is used, skip early lh3.google.com/gg/ echoes of the user's own uploaded image
+                    if has_attach and "/gg-dl/" not in url.lower() and elapsed < 6.0:
+                        continue
                     tracked[rid] = (url, mime)
             elif method == "Network.loadingFinished":
                 rid = params.get("requestId")
@@ -344,14 +379,29 @@ def wait_and_capture_image(cdp: SimpleCDP, timeout_sec: int = 180) -> tuple[byte
                         pass
 
         now = time.time()
-        if now - last_blob_check >= 5.0:
-            last_blob_check = now
+        if now - last_check >= 4.0:
+            last_check = now
             try:
                 fb = _try_blob_fallback(cdp, "image")
                 if fb and len(fb[0]) >= min_bytes:
                     return fb[0], fb[1], "blob_fallback", ""
             except Exception:
                 pass
+            # Fail fast if Gemini already stopped generating without producing any image (refusal / silent drop)
+            if now - t_start >= 12.0:
+                try:
+                    st = _check_generation_state(cdp)
+                    if not st.get("busy"):
+                        idle_ticks += 1
+                        if idle_ticks >= 3:
+                            reason = st.get("reply") or "empty response (possible safety filter or silent backend drop)"
+                            raise RuntimeError(f"Gemini Web stopped without generating an image: {reason}")
+                    else:
+                        idle_ticks = 0
+                except RuntimeError:
+                    raise
+                except Exception:
+                    pass
 
     raise TimeoutError(f"Timed out after {timeout_sec}s waiting for Gemini Web image output")
 
@@ -361,8 +411,10 @@ def wait_and_capture_music(cdp: SimpleCDP, cdp_port: int, want_video: bool = Fal
     ver = _cdp_get_json("/json/version", cdp_port=cdp_port)
     bcdp = SimpleCDP(ver["webSocketDebuggerUrl"], timeout=20.0)
     tmp_dir = tempfile.mkdtemp(prefix="gemlatch_music_")
-    deadline = time.time() + timeout_sec
+    t_start = time.time()
+    deadline = t_start + timeout_sec
     last_blob_check = 0.0
+    idle_ticks = 0
 
     find_btn_js = r"""
     (() => {
@@ -473,6 +525,20 @@ def wait_and_capture_music(cdp: SimpleCDP, cdp_port: int, want_video: bool = Fal
                         return fb[0], fb[1], "blob_fallback", ""
                 except Exception:
                     pass
+                if now - t_start >= 18.0:
+                    try:
+                        st = _check_generation_state(cdp)
+                        if not st.get("busy"):
+                            idle_ticks += 1
+                            if idle_ticks >= 3:
+                                reason = st.get("reply") or "empty response (possible safety filter or silent backend drop)"
+                                raise RuntimeError(f"Gemini Web stopped without generating music: {reason}")
+                        else:
+                            idle_ticks = 0
+                    except RuntimeError:
+                        raise
+                    except Exception:
+                        pass
             time.sleep(2.0)
 
         raise TimeoutError(f"Timed out after {timeout_sec}s waiting for Gemini Web music output")
@@ -535,7 +601,7 @@ def main():
             cdp.drain_events(timeout=0.2)
         send_prompt(cdp, full_prompt)
         if args.kind == "image":
-            data, mime, via, suggested = wait_and_capture_image(cdp, timeout_sec=args.timeout)
+            data, mime, via, suggested = wait_and_capture_image(cdp, timeout_sec=args.timeout, has_attach=bool(attached))
         else:
             want_video = args.out.lower().endswith(".mp4")
             data, mime, via, suggested = wait_and_capture_music(cdp, cdp_port=args.cdp_port, want_video=want_video, timeout_sec=args.timeout)
