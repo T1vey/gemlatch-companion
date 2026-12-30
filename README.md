@@ -6,8 +6,8 @@
 
 - **设置用量页悬浮窗**（`usage_widget_daemon.py`）：点开 Antigravity 的 `Settings -> Models & Usage` 时，右下角自动弹出暗色浮窗显示网页端 **5 小时额度 / 周额度 / 重置时间 / 活跃委派数**，离开页面自动隐藏，**平时 0 网络请求**。
 - **按需额度抓取器**（`web_quota.py`）：内置完整 RFC 6455 WebSocket（支持握手校验、粘包余量、FIN 分片、Ping/Pong 与全局超时），通过本机 Chrome CDP 临时开后台标签页读取 `gemini.google.com/usage` 后立刻关闭。
-- **无头联网搜索 & Deep Research**（`web_research.py`）：直接调用网页端 Google Search Grounding 与深度研究，补足本地模型不爱搜网的短板。
-- **无头生图 & 音乐生成**（`web_media.py`）：复用网页端 Pro/Ultra 订阅免费生图、生成音乐并自动落盘本地文件。
+- **无头联网搜索 / Deep Research / 任意多文件分析**（`web_research.py`）：支持 `--mode search` / `--mode deep` / `--mode task`，全模式支持可重复 `--attach <文件>`（PDF/Office/TXT/代码/图片/音视频，带文档附件时自动切换 `Task` 模式避开新版 UI `ProcessFile` 报错）。
+- **无头生图 / 图生图 & 音乐生成**（`web_media.py`）：复用网页端 Pro/Ultra 订阅，生图通过 `Network.getResponseBody` 100% 原图直抓，音乐通过 Browser 级 CDP 拦截直抓原生 ID3v2 MP3（`--out` 改 `.mp4` 则抓带封面视频），支持 `--attach` 垫图改图与歌词/参考文本自动内联。
 - **全无头一键切换**（`scripts/toggle-chrome-ui.ps1`）：日常 `--headless=new` 后台隐身运行，换号时一条命令切出有头窗口，登完再切回无头。
 - **可选自动授权守护**（`auto_approve_daemon.py`）：无头模式下自动点击 `Always allow` / `Allow`（仅建议在严格配置 `allowlist.toml` 沙箱时启用）。
 
@@ -64,16 +64,20 @@ pythonw .\usage_widget_daemon.py
 python .\web_quota.py
 ```
 
-**3. 无头联网搜索 / Deep Research**
+**3. 无头联网搜索 / Deep Research / 任意多文件分析**
 ```powershell
 python .\web_research.py --mode search --query "Rust 最新稳定版本有哪些新特性"
+python .\web_research.py --mode search --attach .\spec.pdf --query "核查这份文档里的最新基准数据"
+python .\web_research.py --mode task --attach .\paper.pdf --attach .\notes.txt --query "对比这两份材料的关键差异"
 python .\web_research.py --mode deep --query "对比主流 Rust 异步运行时" --out .\report.md --timeout 300
 ```
 
-**4. 无头生图 / 音乐生成**
+**4. 无头生图 / 图生图 / 音乐生成**
 ```powershell
 python .\web_media.py image --prompt "A minimalist dark cyberpunk developer desk, 16:9" --out .\desk.png
+python .\web_media.py image --attach .\ref.png --prompt "将参考图重绘为水彩风格" --out .\watercolor.png
 python .\web_media.py music --prompt "ambient synthwave coding loop, 110bpm" --out .\bgm.mp3
+python .\web_media.py music --attach .\lyrics.txt --prompt "温暖木吉他民谣，90bpm" --out .\song.mp3
 ```
 
 ---
